@@ -247,3 +247,16 @@ def test_point_elevation_gives_ground(gem, tiles):
     assert out["source"]["id"] == "gem15"
     assert abs(out["elevation"] - height_fn(33.610, 73.250)) < 0.6
     assert out["surface"] - out["ground"] > 15
+
+
+def test_small_gaps_are_bridged_not_refetched():
+    src, other = object(), object()
+    surface = [10.0, None, None, 16.0, None, 20.0] + [None] * 7 + [30.0]
+    ground = [8.0, None, None, 14.0, None, 18.0] + [None] * 7 + [28.0]
+    used = [src, None, None, src, None, src] + [None] * 7 + [src]
+    prof._bridge_small_gaps(surface, ground, used, src)
+    assert surface[1:3] == pytest.approx([12.0, 14.0])
+    assert ground[4] == pytest.approx(16.0)
+    # A long gap (7 points) is left for the next data source.
+    assert all(v is None for v in surface[6:13])
+    assert other is not src

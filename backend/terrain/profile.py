@@ -104,7 +104,35 @@ def _fill(pts, order):
             surface[i] = s
             used_by[i] = source
             ground[i] = g
+        # Tiny holes (a few points) are bridged from their neighbours instead of
+        # opening another data source over the internet just for them.
+        _bridge_small_gaps(surface, ground, used_by, source)
     return surface, ground, used_by, errors
+
+
+SMALL_GAP_POINTS = 5
+
+
+def _bridge_small_gaps(surface, ground, used_by, source):
+    n = len(surface)
+    i = 0
+    while i < n:
+        if surface[i] is not None:
+            i += 1
+            continue
+        j = i
+        while j < n and surface[j] is None:
+            j += 1
+        left, right = i - 1, j
+        if (j - i) <= SMALL_GAP_POINTS and left >= 0 and right < n \
+                and used_by[left] is source and used_by[right] is source:
+            for k in range(i, j):
+                f = (k - left) / (right - left)
+                surface[k] = surface[left] + f * (surface[right] - surface[left])
+                if ground[left] is not None and ground[right] is not None:
+                    ground[k] = ground[left] + f * (ground[right] - ground[left])
+                used_by[k] = source
+        i = j
 
 
 def build_profile(lat1, lon1, lat2, lon2, preferred=None):

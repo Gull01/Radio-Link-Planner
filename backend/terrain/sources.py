@@ -18,6 +18,7 @@ import math
 import os
 import threading
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
@@ -247,15 +248,23 @@ class GEM15Source(_CogTileSource):
 
         surface = [None] * len(points)
         ground = [None] * len(points)
+
+        def layer(lat, lon, name, sub):
+            ds = self._dataset(self._tile_path(lat, lon, name))
+            return None if ds is None else self._read(ds, sub)
+
         for idxs in by_cell.values():
             lat, lon = points[idxs[0]]
-            dsm = self._dataset(self._tile_path(lat, lon, "dsm"))
-            if dsm is None:
-                continue  # no GEM-15 cell here (e.g. Russia, China, open sea)
             sub = [points[i] for i in idxs]
-            s_vals = self._read(dsm, sub)
-            dtm = self._dataset(self._tile_path(lat, lon, "dtm"))
-            g_vals = self._read(dtm, sub) if dtm is not None else [None] * len(sub)
+            # Surface and ground are separate files: fetch both at the same time.
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                f_s = pool.submit(layer, lat, lon, "dsm", sub)
+                f_g = pool.submit(layer, lat, lon, "dtm", sub)
+                s_vals, g_vals = f_s.result(), f_g.result()
+            if s_vals is None:
+                continue  # no GEM-15 cell here (e.g. Russia, China, open sea)
+            if g_vals is None:
+                g_vals = [None] * len(sub)
             for i, s, g in zip(idxs, s_vals, g_vals):
                 surface[i] = s
                 ground[i] = g
