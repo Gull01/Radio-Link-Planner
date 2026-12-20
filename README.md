@@ -22,13 +22,36 @@ I built this out of day to day work in telecom network planning. Before installi
 
 ```mermaid
 flowchart LR
-  A[Tower A + height] --> P[Sample 20 points along the path]
+  A[Tower A + height] --> P[Backend /api/profile]
   B[Tower B + height] --> P
-  P --> E[Open-Elevation API]
-  E --> L[Line of sight vs terrain]
+  P --> C[Source picker]
+  C --> T[Best terrain data, sampled at its own spacing]
+  T --> L[Line of sight vs terrain]
   L --> F[60% first Fresnel zone clearance]
   F --> S[FSPL signal estimate and quality score]
 ```
+
+### Terrain data
+
+The backend picks the best elevation data it has for each link and reports which one it used. The profile panel shows it as "Terrain: ...".
+
+| Priority | Source | Resolution | Coverage |
+|---|---|---|---|
+| 1 | Copernicus GLO-30 surface model (DSM), read from the free Cloud Optimized GeoTIFFs on AWS Open Data | 30 m | Worldwide |
+| 2 | Open-Elevation API (mostly SRTM) | 30 to 90 m | Worldwide, last resort |
+
+A surface model is used on purpose: it includes buildings and trees, which are what block radio links. Profiles are sampled at the data's own spacing (every 30 m on Copernicus, up to 1,500 points) instead of a fixed 20 points. Only the small blocks of each tile under the link are read, and results are cached.
+
+If the backend is not reachable, the app falls back to the old Open-Elevation lookup in the browser, so it keeps working.
+
+Planned next: USGS 3DEP lidar for the USA and national lidar for European countries, chosen automatically by location.
+
+Endpoints:
+
+- `GET /api/profile?lat1=..&lon1=..&lat2=..&lon2=..` returns the profile points, the source, the sample spacing and whether a fallback was used
+- `GET /api/elevation?lat=..&lon=..` returns the ground height at one point
+
+Tests for the terrain module use small local tiles, so they run without internet: `cd backend && python -m pytest -q`
 
 ## Tech stack
 

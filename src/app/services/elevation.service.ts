@@ -1,20 +1,50 @@
 import { Injectable } from '@angular/core';
+import { environment } from '../../environments/environment';
+
+/** Which terrain data a profile came from, as reported by the backend. */
+export interface TerrainSourceInfo {
+  id: string;
+  name: string;
+  resolution_m: number;
+  surface: string;
+  spacing_m?: number;
+  fallback_used?: boolean;
+}
 
 @Injectable({
   providedIn: 'root'
 })
 export class ElevationService {
   private readonly ELEVATION_API = 'https://api.open-elevation.com/api/v1/lookup';
+  private readonly BACKEND_API = environment.apiUrl;
+
+  /** Source of the most recent profile, so callers can show it to the user. */
+  lastProfileSource: TerrainSourceInfo | null = null;
 
   constructor() { }
 
   /**
-   * Get elevation for a single point
-   * @param latitude Latitude
-   * @param longitude Longitude
-   * @returns Promise with elevation in meters
+   * Get elevation for a single point.
+   * Tries the backend (Copernicus GLO-30) first, then Open-Elevation.
    */
   async getElevation(latitude: number, longitude: number): Promise<number> {
+    try {
+      const response = await fetch(
+        `${this.BACKEND_API}/elevation?lat=${latitude}&lon=${longitude}`
+      );
+      if (response.ok) {
+        const data = await response.json();
+        if (typeof data.elevation === 'number') {
+          return data.elevation;
+        }
+      }
+    } catch (error) {
+      console.warn('Backend elevation unavailable, using Open-Elevation:', error);
+    }
+    return this.getElevationOpenElevation(latitude, longitude);
+  }
+
+  private async getElevationOpenElevation(latitude: number, longitude: number): Promise<number> {
     try {
       const response = await fetch(
         `${this.ELEVATION_API}?locations=${latitude},${longitude}`
@@ -42,6 +72,44 @@ export class ElevationService {
     lat2: number,
     lon2: number,
     samples: number = 20
+  ): Promise<{ distance: number; elevation: number; lat: number; lon: number }[]> {
+    // 1. Backend: best terrain data for this location, sampled at the data's
+    //    own spacing (every 30 m on Copernicus) instead of a fixed count.
+    try {
+      const response = await fetch(
+        `${this.BACKEND_API}/profile?lat1=${lat1}&lon1=${lon1}&lat2=${lat2}&lon2=${lon2}`
+      );
+      if (response.ok) {
+        const data = await response.json();
+        if (Array.isArray(data.points) && data.points.length >= 2) {
+          this.lastProfileSource = {
+            ...data.source,
+            spacing_m: data.spacing_m,
+            fallback_used: data.fallback_used
+          };
+          return data.points;
+        }
+      }
+    } catch (error) {
+      console.warn('Backend terrain profile unavailable, using Open-Elevation:', error);
+    }
+
+    // 2. Fallback: the original Open-Elevation lookup from the browser.
+    this.lastProfileSource = {
+      id: 'open_elevation',
+      name: 'Open-Elevation (SRTM)',
+      resolution_m: 90,
+      surface: 'DSM'
+    };
+    return this.getElevationProfileOpenElevation(lat1, lon1, lat2, lon2, samples);
+  }
+
+  private async getElevationProfileOpenElevation(
+    lat1: number,
+    lon1: number,
+    lat2: number,
+    lon2: number,
+    samples: number
   ): Promise<{ distance: number; elevation: number; lat: number; lon: number }[]> {
     const points: { distance: number; elevation: number; lat: number; lon: number }[] = [];
     const locations: string[] = [];

@@ -39,6 +39,10 @@ CORS(app)
 db.init_app(app)
 mail = Mail(app)
 
+# Terrain profiles (Copernicus GLO-30 with Open-Elevation fallback)
+from terrain import terrain_bp
+app.register_blueprint(terrain_bp)
+
 with app.app_context():
     init_db()
 

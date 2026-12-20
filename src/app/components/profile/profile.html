@@ -81,6 +81,12 @@
         <span class="label">Distance:</span>
         <span class="value">{{ selectedConnection.distance.toFixed(2) }} km</span>
       </div>
+      @if (selectedConnection.terrainSource) {
+        <div class="stat">
+          <span class="label">Terrain:</span>
+          <span class="value terrain-source">{{ selectedConnection.terrainSource }}</span>
+        </div>
+      }
       @if (losAnalysis()) {
         <div class="stat">
           <span class="label">Signal Strength:</span>
@@ -171,6 +177,7 @@
 
             <!-- Points -->
             @for (point of points(); track $index) {
+              @if ($index % markerStep() === 0) {
               <circle
                 [attr.cx]="point.x"
                 [attr.cy]="point.y"
@@ -179,6 +186,7 @@
               >
                 <title>Distance: {{ point.distance.toFixed(2) }} km&#10;Elevation: {{ point.elevation.toFixed(0) }} m</title>
               </circle>
+              }
             }
 
             <!-- Start and end markers (ground level) -->

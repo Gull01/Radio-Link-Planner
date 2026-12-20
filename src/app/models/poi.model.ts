@@ -25,6 +25,7 @@ export interface Connection {
   elevationProfile?: ElevationPoint[];
   lineOfSight?: boolean;
   minClearance?: number;
+  terrainSource?: string;  // e.g. "Copernicus GLO-30, 30 m"
   polyline?: L.Polyline;
   dbId?: number;  // Database ID for backend persistence
 }

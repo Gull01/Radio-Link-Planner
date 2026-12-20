@@ -82,6 +82,14 @@ export class MapComponent implements OnInit, OnDestroy {
     }
   }
 
+  /** Short label for the terrain data behind the latest profile. */
+  private describeTerrainSource(): string | undefined {
+    const src = this.elevationService.lastProfileSource;
+    if (!src) return undefined;
+    const spacing = src.spacing_m ? `, sampled every ${Math.round(src.spacing_m)} m` : '';
+    return `${src.name} (${src.resolution_m} m ${src.surface}${spacing})`;
+  }
+
   private initializeMap(): void {
     // Initialize map centered on Islamabad/Rawalpindi with zoom controls disabled
     this.map = L.map('map', {
@@ -346,6 +354,7 @@ export class MapComponent implements OnInit, OnDestroy {
     );
     
     connection.elevationProfile = elevationProfile;
+    connection.terrainSource = this.describeTerrainSource();
     
     // Initial LOS check without tower heights
     const losResult = this.elevationService.checkLineOfSight(
@@ -669,6 +678,7 @@ export class MapComponent implements OnInit, OnDestroy {
           25
         );
         connection.elevationProfile = elevationProfile;
+        connection.terrainSource = this.describeTerrainSource();
 
         // Recalculate line of sight
         const losResult = this.elevationService.checkLineOfSight(

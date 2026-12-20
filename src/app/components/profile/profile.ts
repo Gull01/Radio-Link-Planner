@@ -32,6 +32,8 @@ export class ProfileComponent implements OnChanges {
   
   pathData = signal<string>('');
   points = signal<{ x: number; y: number; elevation: number; distance: number }[]>([]);
+  // Dense profiles (every 30 m) would draw hundreds of dots; show about 60.
+  markerStep = signal<number>(1);
   xScale = signal<{ min: number; max: number }>({ min: 0, max: 0 });
   yScale = signal<{ min: number; max: number }>({ min: 0, max: 0 });
   xTicks = signal<{ value: number; position: number }[]>([]);
@@ -226,6 +228,7 @@ export class ProfileComponent implements OnChanges {
     this.pathData.set(pathPoints.join(' '));
 
     // Store points for tooltips
+    this.markerStep.set(Math.max(1, Math.ceil(profile.length / 60)));
     this.points.set(
       profile.map(p => ({
         x: scaleX(p.distance),
