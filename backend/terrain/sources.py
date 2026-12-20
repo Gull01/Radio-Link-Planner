@@ -11,6 +11,7 @@ Sources today:
 Planned next: USGS 3DEP lidar for the USA and national lidar for Europe.
 """
 
+import atexit
 import math
 import os
 import threading
@@ -87,6 +88,17 @@ class CopernicusSource(TerrainSource):
         self._missing = set()
         self._max_open = max_open
         self._lock = threading.Lock()
+        atexit.register(self.close)
+
+    def close(self):
+        """Close open tiles so Python exits cleanly."""
+        with self._lock:
+            while self._open:
+                _, ds = self._open.popitem()
+                try:
+                    ds.close()
+                except Exception:
+                    pass
 
     @staticmethod
     def tile_name(lat, lon):
