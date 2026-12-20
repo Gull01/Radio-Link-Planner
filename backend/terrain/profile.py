@@ -18,7 +18,7 @@ from .sources import SourceError, default_sources
 
 EARTH_RADIUS_KM = 6371.0088
 # Below this, surface minus ground is treated as noise, not an obstacle.
-OBSTACLE_MIN_M = 1.0
+OBSTACLE_MIN_M = 2.0
 
 _SOURCES = None
 

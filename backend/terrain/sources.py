@@ -23,6 +23,8 @@ import requests
 
 try:
     import rasterio
+    import rasterio.transform
+    import rasterio.windows
     from rasterio.errors import RasterioIOError
     from rasterio.warp import transform as warp_transform
 except ImportError:  # the app still runs with Open-Elevation only
@@ -93,6 +95,9 @@ class _CogTileSource(TerrainSource):
         "GDAL_HTTP_RETRY_DELAY": "1",
         "VSI_CACHE": "TRUE",
         "VSI_CACHE_SIZE": "50000000",
+        "GDAL_HTTP_MERGE_CONSECUTIVE_RANGES": "YES",
+        "GDAL_HTTP_MULTIPLEX": "YES",
+        "GDAL_HTTP_VERSION": "2",
     }
 
     def __init__(self, max_open=16):
@@ -153,10 +158,38 @@ class _CogTileSource(TerrainSource):
             xs, ys = lons, lats
         try:
             with rasterio.Env(**self.GDAL_ENV):
-                values = list(ds.sample(list(zip(xs, ys)), indexes=1))
+                return self._read_window(ds, xs, ys)
+        except SourceError:
+            raise
         except Exception as exc:  # network drop in the middle of a read
             raise SourceError(f"{self.id} read failed: {exc}") from exc
-        return [_clean(v[0], ds.nodata) for v in values]
+
+    # Biggest block read in one go (pixels). Bigger links fall back to per point.
+    MAX_WINDOW_PIXELS = 16_000_000
+
+    def _read_window(self, ds, xs, ys):
+        """Read one rectangle of pixels around all points, then pick values.
+        Far fewer web requests than asking for every point separately."""
+        rows, cols = rasterio.transform.rowcol(ds.transform, xs, ys)
+        rows = [int(r) for r in rows]
+        cols = [int(c) for c in cols]
+        inside = [0 <= r < ds.height and 0 <= c < ds.width for r, c in zip(rows, cols)]
+        if not any(inside):
+            return [None] * len(rows)
+        r0 = min(r for r, ok in zip(rows, inside) if ok)
+        r1 = max(r for r, ok in zip(rows, inside) if ok)
+        c0 = min(c for c, ok in zip(cols, inside) if ok)
+        c1 = max(c for c, ok in zip(cols, inside) if ok)
+        h, w = r1 - r0 + 1, c1 - c0 + 1
+        if h * w > self.MAX_WINDOW_PIXELS:
+            values = list(ds.sample(list(zip(xs, ys)), indexes=1))
+            return [_clean(v[0], ds.nodata) for v in values]
+        window = rasterio.windows.Window(c0, r0, w, h)
+        block = ds.read(1, window=window)
+        out = []
+        for r, c, ok in zip(rows, cols, inside):
+            out.append(_clean(block[r - r0, c - c0], ds.nodata) if ok else None)
+        return out
 
 
 class GEM15Source(_CogTileSource):
