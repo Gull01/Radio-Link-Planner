@@ -49,7 +49,9 @@ A surface model is used for line of sight on purpose: it includes buildings and 
 
 Profiles are sampled at the data's own spacing (every 15 m on GEM-15, up to 1,500 points). Only the small blocks of each tile under the link are read, and results are cached. If a point has no data in one source, the next source fills it. If the backend is not reachable, the app falls back to the old Open-Elevation lookup in the browser.
 
-GEM-15 elevation data is produced by Google and licensed CC BY 4.0. Copernicus DEM data is provided under the Copernicus DEM licence. USGS 3DEP data is public domain. Swiss elevation data: Federal Office of Topography swisstopo.\n\nHosting note: on a free PythonAnywhere account only allowlisted sites can be reached. Google storage, Amazon S3, data.geo.admin.ch and Open-Elevation are allowlisted; elevation.nationalmap.gov (USGS 3DEP) is not, so US links use GEM-15 there unless the site is added to the allowlist or the account is paid. The tile reader uses the host's HTTPS_PROXY automatically.
+GEM-15 elevation data is produced by Google and licensed CC BY 4.0. Copernicus DEM data is provided under the Copernicus DEM licence. USGS 3DEP data is public domain. Swiss elevation data: Federal Office of Topography swisstopo.
+
+Hosting note: on a free PythonAnywhere account only allowlisted sites can be reached. Google storage, Amazon S3, data.geo.admin.ch and Open-Elevation are allowlisted; elevation.nationalmap.gov (USGS 3DEP) is not, so US links use GEM-15 there unless the site is added to the allowlist or the account is paid. The tile reader uses the host's HTTPS_PROXY automatically.
 
 
 Endpoints:
