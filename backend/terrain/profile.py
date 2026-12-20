@@ -85,6 +85,7 @@ def _fill(pts, order):
     ground = [None] * n
     used_by = [None] * n
     errors = []
+    res_seen = {}
     for source in order:
         todo = [i for i in range(n) if surface[i] is None]
         if not todo:
@@ -97,6 +98,8 @@ def _fill(pts, order):
         except SourceError as exc:
             errors.append(f"{source.id}: {exc}")
             continue
+        if layers.get("resolution_m"):
+            res_seen[source.id] = layers["resolution_m"]
         g_list = layers.get("ground") or [None] * len(todo)
         for i, s, g in zip(todo, layers["surface"], g_list):
             if s is None:
@@ -107,7 +110,7 @@ def _fill(pts, order):
         # Tiny holes (a few points) are bridged from their neighbours instead of
         # opening another data source over the internet just for them.
         _bridge_small_gaps(surface, ground, used_by, source)
-    return surface, ground, used_by, errors
+    return surface, ground, used_by, errors, res_seen
 
 
 SMALL_GAP_POINTS = 5
@@ -155,7 +158,7 @@ def _cached_profile(lat1, lon1, lat2, lon2, preferred):
     n = min(n, best.max_points)
     pts = great_circle_points(lat1, lon1, lat2, lon2, n)
 
-    surface, ground, used_by, errors = _fill(pts, order)
+    surface, ground, used_by, errors, res_seen = _fill(pts, order)
     missing = sum(1 for s in surface if s is None)
     if missing == len(pts):
         raise SourceError("All terrain sources failed: " + "; ".join(errors))
@@ -188,7 +191,7 @@ def _cached_profile(lat1, lon1, lat2, lon2, preferred):
 
     return {
         "points": points,
-        "source": main.describe(),
+        "source": {**main.describe(), **({"resolution_m": res_seen[main.id]} if main.id in res_seen else {})},
         "sources_used": dict(counts),
         "spacing_m": round(total_m / n, 2),
         "count": len(pts),
@@ -206,7 +209,7 @@ def _cached_profile(lat1, lon1, lat2, lon2, preferred):
 
 def point_elevation(lat, lon):
     """Ground height at a point (for placing a tower), plus the surface height."""
-    surface, ground, used_by, errors = _fill([(lat, lon)], get_sources())
+    surface, ground, used_by, errors, _ = _fill([(lat, lon)], get_sources())
     if surface[0] is None:
         raise SourceError("All terrain sources failed: " + "; ".join(errors))
     out = {

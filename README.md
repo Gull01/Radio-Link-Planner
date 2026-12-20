@@ -37,17 +37,20 @@ The backend picks the best elevation data it has for every point of a link and r
 
 | Priority | Source | Resolution | Coverage |
 |---|---|---|---|
-| 1 | Google GEM-15: surface model (DSM) and bare ground (DTM), from 2022 to 2024 stereo imagery | 15 m | Most of the world (not Russia, China, Mongolia; no data over water, snow and ice) |
-| 2 | Copernicus GLO-30 surface model (DSM), read from the free Cloud Optimized GeoTIFFs on AWS Open Data | 30 m | Worldwide, fills GEM-15 gaps |
-| 3 | Open-Elevation API (mostly SRTM) | 30 to 90 m | Worldwide, last resort |
+| 1 | swisstopo lidar: swissSURFACE3D (surface) and swissALTI3D (ground) | 0.5 m | Switzerland |
+| 2 | USGS 3DEP lidar ground, with GEM-15 buildings and trees added on top | 1 m where flown, otherwise 3 to 30 m | USA |
+| 3 | Google GEM-15: surface model (DSM) and bare ground (DTM), from 2022 to 2024 stereo imagery | 15 m | Most of the world (not Russia, China, Mongolia; no data over water, snow and ice) |
+| 4 | Copernicus GLO-30 surface model (DSM), read from the free Cloud Optimized GeoTIFFs on AWS Open Data | 30 m | Worldwide, fills gaps |
+| 5 | Open-Elevation API (mostly SRTM) | 30 to 90 m | Worldwide, last resort |
+
+National lidar only answers inside its own country, so everywhere else GEM-15 comes first. More European national lidar (UK, Netherlands, Norway, Finland) can be added the same way.
 
 A surface model is used for line of sight on purpose: it includes buildings and trees, which are what block radio links. Where GEM-15 is available the app also gets the bare ground, so the profile chart shows ground in brown and buildings and trees on top in green, and says whether a link is blocked by terrain or by buildings/trees. Tower bases are placed on the bare ground.
 
 Profiles are sampled at the data's own spacing (every 15 m on GEM-15, up to 1,500 points). Only the small blocks of each tile under the link are read, and results are cached. If a point has no data in one source, the next source fills it. If the backend is not reachable, the app falls back to the old Open-Elevation lookup in the browser.
 
-GEM-15 elevation data is produced by Google and licensed CC BY 4.0. Copernicus DEM data is provided under the Copernicus DEM licence.
+GEM-15 elevation data is produced by Google and licensed CC BY 4.0. Copernicus DEM data is provided under the Copernicus DEM licence. USGS 3DEP data is public domain. Swiss elevation data: Federal Office of Topography swisstopo.\n\nHosting note: on a free PythonAnywhere account only allowlisted sites can be reached. Google storage, Amazon S3, data.geo.admin.ch and Open-Elevation are allowlisted; elevation.nationalmap.gov (USGS 3DEP) is not, so US links use GEM-15 there unless the site is added to the allowlist or the account is paid. The tile reader uses the host's HTTPS_PROXY automatically.
 
-Planned next: national lidar at 1 m (USGS 3DEP for the USA and European countries) ahead of GEM-15, chosen automatically by location.
 
 Endpoints:
 

@@ -6,14 +6,17 @@ in priority order. Points a source has no data for (None) are filled by the
 next source, so one link can mix sources where needed.
 
 Priority today:
+  swisstopo      Switzerland lidar, 0.5 m surface + ground
+  usgs_3dep      USA lidar ground (1 m where flown) + GEM-15 buildings/trees on top
   gem15          Google GEM-15, 15 m surface (DSM) + bare ground (DTM), 2022-2024 imagery
   copernicus     Copernicus GLO-30 surface model (DSM), 30 m, worldwide, fills GEM-15 gaps
   open_elevation Open-Elevation API (mostly SRTM), the old default, last resort
 
-Planned before GEM-15: national lidar (USGS 3DEP for the USA, European countries).
+More European national lidar (UK, Netherlands, Norway, Finland) can be added the same way.
 """
 
 import atexit
+import json
 import math
 import os
 import threading
@@ -102,6 +105,13 @@ class _CogTileSource(TerrainSource):
     }
 
     def __init__(self, max_open=16):
+        # Hosts like PythonAnywhere (free plan) only allow web access through
+        # a proxy. requests picks it up by itself; GDAL needs to be told.
+        proxy = os.environ.get("HTTPS_PROXY") or os.environ.get("https_proxy") \
+            or os.environ.get("HTTP_PROXY") or os.environ.get("http_proxy")
+        self.GDAL_ENV = dict(self.GDAL_ENV)
+        if proxy and "GDAL_HTTP_PROXY" not in os.environ:
+            self.GDAL_ENV["GDAL_HTTP_PROXY"] = proxy.split("://", 1)[-1].rstrip("/")
         self._open = OrderedDict()
         self._missing = set()
         self._max_open = max_open
@@ -274,6 +284,180 @@ class GEM15Source(_CogTileSource):
         return self.sample_layers(points)["surface"]
 
 
+class USGS3DEPSource(TerrainSource):
+    """USA: USGS 3DEP lidar bare ground (1 m where flown, otherwise 3 to 30 m),
+    asked point by point from the national 3DEP elevation service.
+    3DEP is bare ground only, so buildings and trees are added on top from
+    Google GEM-15 (its surface minus its ground at the same points)."""
+
+    id = "usgs_3dep"
+    name = "USGS 3DEP lidar ground + GEM-15 buildings/trees"
+    resolution_m = 1.0
+    surface = "DSM"
+    has_ground = True
+    max_points = 2000
+    attribution = ("Ground: USGS 3D Elevation Program (public domain). "
+                   "Buildings/trees: GEM-15 by Google (CC BY 4.0)")
+    URL = os.environ.get(
+        "TERRAIN_3DEP_URL",
+        "https://elevation.nationalmap.gov/arcgis/rest/services/3DEPElevation/ImageServer/getSamples",
+    )
+    BATCH = 1000
+
+    def __init__(self, clutter_source=None, post=None):
+        self.clutter = clutter_source
+        self._post = post or requests.post
+
+    def covers(self, lat, lon):
+        # Lower 48, Alaska, Hawaii, Puerto Rico (the service says NoData elsewhere)
+        return (17.5 <= lat <= 72 and -180 <= lon <= -64) or (51 <= lat <= 72 and 172 <= lon <= 180)
+
+    def _ground(self, points):
+        out = [None] * len(points)
+        best_res = None
+        for start in range(0, len(points), self.BATCH):
+            batch = points[start:start + self.BATCH]
+            geometry = {"points": [[lo, la] for la, lo in batch], "spatialReference": {"wkid": 4326}}
+            data = {
+                "geometry": json.dumps(geometry),
+                "geometryType": "esriGeometryMultipoint",
+                "returnFirstValueOnly": "true",
+                "interpolation": "RSP_BilinearInterpolation",
+                "f": "json",
+            }
+            try:
+                r = self._post(self.URL, data=data, timeout=30)
+                r.raise_for_status()
+                body = r.json()
+            except Exception as exc:
+                raise SourceError(f"3DEP request failed: {exc}") from exc
+            if "error" in body:
+                raise SourceError(f"3DEP error: {body['error']}")
+            for smp in body.get("samples", []):
+                k = smp.get("locationId")
+                try:
+                    v = float(smp.get("value"))
+                except (TypeError, ValueError):
+                    continue  # "NoData" outside 3DEP coverage
+                if k is None or not (0 <= k < len(batch)) or math.isnan(v) or v < -1000:
+                    continue
+                out[start + k] = v
+                res = smp.get("resolution")
+                if isinstance(res, (int, float)):
+                    best_res = res if best_res is None else min(best_res, res)
+        return out, best_res
+
+    def sample_layers(self, points):
+        ground, res = self._ground(points)
+        surface = list(ground)
+        idx = [i for i, g in enumerate(ground) if g is not None]
+        if self.clutter is not None and idx:
+            try:
+                c = self.clutter.sample_layers([points[i] for i in idx])
+            except SourceError:
+                c = None
+            if c is not None:
+                for i, cs, cg in zip(idx, c["surface"], c["ground"] or [None] * len(idx)):
+                    if cs is not None and cg is not None:
+                        surface[i] = ground[i] + max(0.0, cs - cg)
+        out = {"surface": surface, "ground": ground}
+        if res is not None:
+            out["resolution_m"] = float(res)
+        return out
+
+    def sample(self, points):
+        return self.sample_layers(points)["surface"]
+
+
+class SwissLidarSource(_CogTileSource):
+    """Switzerland: swisstopo lidar at 0.5 m, surface (swissSURFACE3D raster,
+    includes buildings and trees) and ground (swissALTI3D). 1 km tiles in
+    Swiss LV95 (EPSG:2056), found through swisstopo's public STAC search."""
+
+    id = "swisstopo"
+    name = "swisstopo lidar (swissSURFACE3D + swissALTI3D)"
+    resolution_m = 0.5
+    surface = "DSM"
+    has_ground = True
+    max_points = 2000
+    attribution = "Elevation: Federal Office of Topography swisstopo"
+    STAC = os.environ.get("TERRAIN_SWISS_STAC", "https://data.geo.admin.ch/api/stac/v0.9")
+    COLLECTIONS = {"dsm": "ch.swisstopo.swisssurface3d-raster", "dtm": "ch.swisstopo.swissalti3d"}
+
+    def __init__(self, find_tiles=None, max_open=48):
+        super().__init__(max_open)
+        self._find = find_tiles or self._stac_tiles
+
+    def covers(self, lat, lon):
+        return 45.8 <= lat <= 47.85 and 5.9 <= lon <= 10.5
+
+    def _stac_tiles(self, layer, bbox):
+        """{(east_km, north_km): href} for the newest 0.5 m tile in a lon/lat bbox."""
+        url = f"{self.STAC}/collections/{self.COLLECTIONS[layer]}/items"
+        params = {"bbox": ",".join(f"{v:.6f}" for v in bbox), "limit": 100}
+        found = {}
+        for _ in range(20):  # pages
+            try:
+                r = requests.get(url, params=params, timeout=20)
+                r.raise_for_status()
+                body = r.json()
+            except Exception as exc:
+                raise SourceError(f"swisstopo search failed: {exc}") from exc
+            for f in body.get("features", []):
+                parts = f["id"].split("_")  # e.g. swissalti3d_2019_2683-1247
+                year, key = int(parts[1]), tuple(int(x) for x in parts[2].split("-"))
+                for a in f.get("assets", {}).values():
+                    href = a.get("href", "")
+                    if href.endswith(".tif") and "_0.5_" in href:
+                        if key not in found or found[key][0] < year:
+                            found[key] = (year, href)
+            nxt = next((l for l in body.get("links", []) if l.get("rel") == "next"), None)
+            if not nxt:
+                break
+            url, params = nxt["href"], None
+        return {k: v[1] for k, v in found.items()}
+
+    def sample_layers(self, points):
+        if rasterio is None:
+            raise SourceError("rasterio is not installed")
+        lats = [p[0] for p in points]
+        lons = [p[1] for p in points]
+        es, ns = warp_transform("EPSG:4326", "EPSG:2056", lons, lats)
+        keys = [(int(e // 1000), int(n // 1000)) for e, n in zip(es, ns)]
+        bbox = (min(lons) - 0.002, min(lats) - 0.002, max(lons) + 0.002, max(lats) + 0.002)
+        tiles = {layer: self._find(layer, bbox) for layer in ("dsm", "dtm")}
+
+        by_key = {}
+        for i, k in enumerate(keys):
+            by_key.setdefault(k, []).append(i)
+
+        def read(layer, key, idxs):
+            href = tiles[layer].get(key)
+            if not href:
+                return None
+            ds = self._dataset(href)
+            return None if ds is None else self._read(ds, [points[i] for i in idxs])
+
+        surface = [None] * len(points)
+        ground = [None] * len(points)
+        jobs = []
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            for key, idxs in by_key.items():
+                jobs.append((idxs, pool.submit(read, "dsm", key, idxs), pool.submit(read, "dtm", key, idxs)))
+            for idxs, f_s, f_g in jobs:
+                s_vals, g_vals = f_s.result(), f_g.result()
+                if s_vals is None:
+                    continue
+                g_vals = g_vals or [None] * len(idxs)
+                for i, s, g in zip(idxs, s_vals, g_vals):
+                    surface[i] = s
+                    ground[i] = g
+        return {"surface": surface, "ground": ground}
+
+    def sample(self, points):
+        return self.sample_layers(points)["surface"]
+
+
 class CopernicusSource(_CogTileSource):
     """Copernicus GLO-30 DSM read straight from the free Cloud Optimized
     GeoTIFFs on AWS Open Data."""
@@ -363,5 +547,13 @@ class OpenElevationSource(TerrainSource):
 
 
 def default_sources():
-    """Sources in priority order, best first."""
-    return [GEM15Source(), CopernicusSource(), OpenElevationSource()]
+    """Sources in priority order, best first. National lidar only answers
+    inside its own country; everywhere else GEM-15 is first."""
+    gem = GEM15Source()
+    return [
+        SwissLidarSource(),
+        USGS3DEPSource(clutter_source=gem),
+        gem,
+        CopernicusSource(),
+        OpenElevationSource(),
+    ]

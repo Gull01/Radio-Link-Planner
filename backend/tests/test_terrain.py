@@ -260,3 +260,114 @@ def test_small_gaps_are_bridged_not_refetched():
     # A long gap (7 points) is left for the next data source.
     assert all(v is None for v in surface[6:13])
     assert other is not src
+
+
+# ---------------- National lidar: USGS 3DEP (USA) and swisstopo ----------------
+
+import json as _json  # noqa: E402
+
+from terrain.sources import SwissLidarSource, USGS3DEPSource  # noqa: E402
+
+
+class FakeResponse:
+    def __init__(self, body):
+        self._body = body
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._body
+
+
+def fake_3dep_post(url, data=None, timeout=None):
+    """Answers like the 3DEP getSamples service: ground = height_fn, 1 m,
+    'NoData' for points east of -100 (pretend they are outside coverage)."""
+    pts = _json.loads(data["geometry"])["points"]
+    samples = []
+    for k, (lon, lat) in enumerate(pts):
+        value = "NoData" if lon > -100 else str(height_fn(lat, lon))
+        samples.append({"locationId": k, "value": value, "resolution": 1})
+    return FakeResponse({"samples": samples})
+
+
+def test_3dep_profile_uses_lidar_ground():
+    prof.set_sources([USGS3DEPSource(post=fake_3dep_post), FakeSource()])
+    out = prof.build_profile(39.7392, -104.9903, 39.7530, -105.0000)  # Denver, about 1.7 km
+    assert out["source"]["id"] == "usgs_3dep"
+    assert out["source"]["resolution_m"] == 1.0
+    assert out["spacing_m"] < 1.5  # every metre or so on a short link
+    for p in out["points"]:
+        assert abs(p["ground"] - height_fn(p["lat"], p["lon"])) < 0.01  # rounded to cm
+
+
+def test_3dep_nodata_is_filled_by_next_source():
+    prof.set_sources([USGS3DEPSource(post=fake_3dep_post), FakeSource()])
+    out = prof.build_profile(40.0, -100.05, 40.0, -99.95)  # half the link has no 3DEP
+    assert set(out["sources_used"]) == {"usgs_3dep", "fake"}
+
+
+def test_3dep_adds_gem_buildings_on_lidar_ground(gem):
+    # Call the source directly with Pakistan points so the local GEM tile applies.
+    def post(url, data=None, timeout=None):
+        pts = _json.loads(data["geometry"])["points"]
+        return FakeResponse({"samples": [
+            {"locationId": k, "value": str(height_fn(la, lo) + 0.5), "resolution": 1}
+            for k, (lo, la) in enumerate(pts)]})
+
+    src = USGS3DEPSource(clutter_source=GEM15Source(url_template=gem), post=post)
+    on_building = (33.610, 73.250)
+    open_ground = (33.610, 73.220)
+    out = src.sample_layers([on_building, open_ground])
+    g = out["ground"]
+    assert abs(out["surface"][0] - g[0] - BUILDING["height"]) < 1.0  # building added on top
+    assert abs(out["surface"][1] - g[1]) < 1.0                        # nothing on open ground
+    assert out["resolution_m"] == 1.0
+
+
+def make_swiss_tiles(folder):
+    """Two 1 km swisstopo-like tiles (EPSG:2056, 5 m pixels for speed):
+    ground = height_fn, surface = ground + 10 m 'forest' in the east tile."""
+    paths = {}
+    os.makedirs(folder, exist_ok=True)
+    for (ekm, nkm) in ((2683, 1247), (2684, 1247)):
+        res, size = 5.0, 200
+        x0, y1 = ekm * 1000.0, (nkm + 1) * 1000.0
+        xs = x0 + (np.arange(size) + 0.5) * res
+        ys = y1 - (np.arange(size) + 0.5) * res
+        gx, gy = np.meshgrid(xs, ys)
+        lon, lat = warp_transform("EPSG:2056", "EPSG:4326", gx.ravel().tolist(), gy.ravel().tolist())
+        ground = height_fn(np.array(lat), np.array(lon)).reshape(gx.shape).astype("float32")
+        surface = ground + (10.0 if ekm == 2684 else 0.0)
+        for layer, grid in (("dsm", surface), ("dtm", ground)):
+            path = os.path.join(folder, f"{layer}_{ekm}-{nkm}.tif")
+            with rasterio.open(path, "w", driver="GTiff", width=size, height=size, count=1,
+                               dtype="float32", crs="EPSG:2056", nodata=-9999.0,
+                               transform=from_origin(x0, y1, res, res)) as ds:
+                ds.write(grid, 1)
+            paths.setdefault(layer, {})[(ekm, nkm)] = path
+    return paths
+
+
+def test_swiss_lidar_surface_and_ground(tmp_path):
+    paths = make_swiss_tiles(str(tmp_path / "swiss"))
+    src = SwissLidarSource(find_tiles=lambda layer, bbox: paths[layer])
+    # A point in each tile (LV95 2683.5/1247.5 and 2684.5/1247.5) and one outside.
+    lon, lat = warp_transform("EPSG:2056", "EPSG:4326",
+                              [2683500.0, 2684500.0, 2690500.0], [1247500.0, 1247500.0, 1247500.0])
+    pts = list(zip(lat, lon))
+    out = src.sample_layers(pts)
+    assert abs(out["surface"][0] - out["ground"][0]) < 0.01           # open ground
+    assert abs(out["surface"][1] - out["ground"][1] - 10.0) < 0.01    # 10 m forest
+    assert abs(out["ground"][0] - height_fn(*pts[0])) < 0.5
+    assert out["surface"][2] is None                                  # no tile there
+
+
+def test_swiss_profile_reports_forest(tmp_path, tiles):
+    paths = make_swiss_tiles(str(tmp_path / "swiss"))
+    prof.set_sources([SwissLidarSource(find_tiles=lambda layer, bbox: paths[layer]), FakeSource()])
+    lon, lat = warp_transform("EPSG:2056", "EPSG:4326", [2683100.0, 2684900.0], [1247500.0, 1247500.0])
+    out = prof.build_profile(lat[0], lon[0], lat[1], lon[1])
+    assert out["source"]["id"] == "swisstopo"
+    assert out["spacing_m"] < 1.0
+    assert 9.5 <= out["obstacles"]["tallest_m"] <= 10.5

@@ -16,9 +16,10 @@ LINKS = [
     # name, lat1, lon1, lat2, lon2, expected main source
     ("Islamabad, Blue Area to F-7 (city)", 33.7100, 73.0600, 33.7215, 73.0480, "gem15"),
     ("Islamabad, Margalla Hills", 33.70, 73.02, 33.75, 73.10, "gem15"),
-    ("Denver downtown, USA", 39.7392, -104.9903, 39.7530, -105.0000, "gem15"),
+    ("Denver downtown, USA (USGS 3DEP lidar ground)", 39.7392, -104.9903, 39.7530, -105.0000, "usgs_3dep"),
     ("London, City to Canary Wharf, UK", 51.5130, -0.0890, 51.5050, -0.0200, "gem15"),
-    ("Zurich, Switzerland", 47.37, 8.54, 47.40, 8.40, "gem15"),
+    ("Zurich centre, Switzerland (swisstopo lidar)", 47.3700, 8.5400, 47.3780, 8.5250, "swisstopo"),
+    ("Zurich long link, Switzerland (swisstopo lidar)", 47.37, 8.54, 47.40, 8.40, "swisstopo"),
     ("Beijing, China (no GEM-15, should use Copernicus)", 39.90, 116.38, 39.95, 116.45, "copernicus"),
 ]
 
@@ -38,7 +39,7 @@ for name, la1, lo1, la2, lo2, expected in LINKS:
                f"{obs['share_of_path'] * 100:.0f}% of path covered"
                if out["has_ground"] else "no ground layer")
     print(
-        f"{name}:\n   source={out['source']['name']} | used={out['sources_used']} | "
+        f"{name}:\n   source={out['source']['name']} ({out['source']['resolution_m']} m) | used={out['sources_used']} | "
         f"{out['count']} points every {out['spacing_m']} m | {out['distance_km']:.2f} km | "
         f"surface {min(els):.0f} to {max(els):.0f} m | {tallest} | {secs:.1f} s"
     )
