@@ -87,7 +87,9 @@ export class MapComponent implements OnInit, OnDestroy {
     const src = this.elevationService.lastProfileSource;
     if (!src) return undefined;
     const spacing = src.spacing_m ? `, sampled every ${Math.round(src.spacing_m)} m` : '';
-    return `${src.name} (${src.resolution_m} m ${src.surface}${spacing})`;
+    const layers = src.has_ground ? ' with ground and buildings/trees' : '';
+    const filled = src.fallback_used ? ', gaps filled from other data' : '';
+    return `${src.name} (${src.resolution_m} m ${src.surface}${layers}${spacing}${filled})`;
   }
 
   private initializeMap(): void {
@@ -355,6 +357,7 @@ export class MapComponent implements OnInit, OnDestroy {
     
     connection.elevationProfile = elevationProfile;
     connection.terrainSource = this.describeTerrainSource();
+    connection.terrainAttribution = this.elevationService.lastProfileSource?.attribution;
     
     // Initial LOS check without tower heights
     const losResult = this.elevationService.checkLineOfSight(
@@ -679,6 +682,7 @@ export class MapComponent implements OnInit, OnDestroy {
         );
         connection.elevationProfile = elevationProfile;
         connection.terrainSource = this.describeTerrainSource();
+        connection.terrainAttribution = this.elevationService.lastProfileSource?.attribution;
 
         // Recalculate line of sight
         const losResult = this.elevationService.checkLineOfSight(

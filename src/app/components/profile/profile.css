@@ -748,3 +748,39 @@
   font-size: 0.85em;
   color: #2e7d32;
 }
+
+.terrain-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-items: center;
+  font-size: 0.85em;
+  margin-top: 6px;
+  padding: 0 20px 12px;
+}
+
+.terrain-legend .attribution {
+  color: #888;
+  font-size: 0.9em;
+}
+
+.terrain-legend .swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 2px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.terrain-legend .swatch.ground {
+  background: #A1887F;
+}
+
+.terrain-legend .swatch.cover {
+  background: #43A047;
+}
+
+.terrain-legend .note {
+  color: #555;
+}

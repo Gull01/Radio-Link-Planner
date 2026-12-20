@@ -154,14 +154,26 @@
               />
             }
 
-            <!-- Elevation area -->
+            <!-- Elevation area (surface: ground + buildings/trees) -->
             <path 
               [attr.d]="pathData()" 
               class="elevation-path"
-              fill="url(#elevationGradient)"
-              stroke="#2196F3"
+              [attr.fill]="hasGround() ? '#43A047' : 'url(#elevationGradient)'"
+              [attr.fill-opacity]="hasGround() ? 0.75 : 1"
+              [attr.stroke]="hasGround() ? '#2E7D32' : '#2196F3'"
               stroke-width="2"
             />
+
+            <!-- Bare ground on top: whatever green stays visible is buildings and trees -->
+            @if (hasGround()) {
+              <path
+                [attr.d]="groundPathData()"
+                class="ground-path"
+                fill="#A1887F"
+                stroke="#6D4C41"
+                stroke-width="1.5"
+              />
+            }
 
             <!-- Line of Sight with Tower Heights -->
             @if (losLineData()) {
@@ -184,7 +196,7 @@
                 r="3"
                 class="elevation-point"
               >
-                <title>Distance: {{ point.distance.toFixed(2) }} km&#10;Elevation: {{ point.elevation.toFixed(0) }} m</title>
+                <title>Distance: {{ point.distance.toFixed(2) }} km&#10;Elevation: {{ point.elevation.toFixed(0) }} m{{ point.obstacle ? '&#10;Buildings/trees: ' + point.obstacle.toFixed(0) + ' m' : '' }}</title>
               </circle>
               }
             }
@@ -335,6 +347,18 @@
           </g>
         </svg>
       </div>
+        @if (hasGround()) {
+          <div class="terrain-legend">
+            <span><i class="swatch ground"></i> Ground</span>
+            <span><i class="swatch cover"></i> Buildings and trees</span>
+            @if (obstructionNote()) {
+              <span class="note">{{ obstructionNote() }}</span>
+            }
+            @if (selectedConnection.terrainAttribution) {
+              <span class="attribution">{{ selectedConnection.terrainAttribution }}</span>
+            }
+          </div>
+        }
     } @else {
       <div class="loading">
         <p>⏳ Loading elevation data...</p>

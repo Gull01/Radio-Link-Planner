@@ -9,6 +9,8 @@ export interface TerrainSourceInfo {
   surface: string;
   spacing_m?: number;
   fallback_used?: boolean;
+  has_ground?: boolean;
+  attribution?: string;
 }
 
 @Injectable({
@@ -85,7 +87,8 @@ export class ElevationService {
           this.lastProfileSource = {
             ...data.source,
             spacing_m: data.spacing_m,
-            fallback_used: data.fallback_used
+            fallback_used: data.fallback_used,
+            has_ground: data.has_ground
           };
           return data.points;
         }

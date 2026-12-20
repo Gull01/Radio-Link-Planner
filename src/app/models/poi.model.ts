@@ -11,9 +11,11 @@ export interface POI {
 
 export interface ElevationPoint {
   distance: number;
-  elevation: number;
+  elevation: number;   // surface height used for line of sight (ground + buildings/trees)
   lat: number;
   lon: number;
+  ground?: number;     // bare ground height, when the terrain data has it (GEM-15)
+  obstacle?: number;   // buildings or trees above the ground, in metres
 }
 
 export interface Connection {
@@ -25,7 +27,8 @@ export interface Connection {
   elevationProfile?: ElevationPoint[];
   lineOfSight?: boolean;
   minClearance?: number;
-  terrainSource?: string;  // e.g. "Copernicus GLO-30, 30 m"
+  terrainSource?: string;
+  terrainAttribution?: string;  // credit line the data licence asks for  // e.g. "Copernicus GLO-30, 30 m"
   polyline?: L.Polyline;
   dbId?: number;  // Database ID for backend persistence
 }

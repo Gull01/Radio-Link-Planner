@@ -31,9 +31,13 @@ export class ProfileComponent implements OnChanges {
   isExportingPdf = signal<boolean>(false);
   
   pathData = signal<string>('');
-  points = signal<{ x: number; y: number; elevation: number; distance: number }[]>([]);
+  points = signal<{ x: number; y: number; elevation: number; distance: number; obstacle?: number }[]>([]);
   // Dense profiles (every 30 m) would draw hundreds of dots; show about 60.
   markerStep = signal<number>(1);
+  // Bare ground under the surface, when the terrain data has it (GEM-15).
+  groundPathData = signal<string>('');
+  hasGround = signal<boolean>(false);
+  obstructionNote = signal<string>('');
   xScale = signal<{ min: number; max: number }>({ min: 0, max: 0 });
   yScale = signal<{ min: number; max: number }>({ min: 0, max: 0 });
   xTicks = signal<{ value: number; position: number }[]>([]);
@@ -152,6 +156,13 @@ export class ProfileComponent implements OnChanges {
       recommendations.push(`⚠️ OVERALL: This link is marginal. Consider equipment upgrades or site repositioning for better reliability.`);
     }
 
+    // 4. What is in the way: hill, or buildings/trees (needs ground data)
+    const note = this.describeObstruction(this.selectedConnection.elevationProfile);
+    this.obstructionNote.set(note);
+    if (note) {
+      recommendations.splice(1, 0, note);
+    }
+
     recommendation = recommendations.join('\n\n');
 
     this.losAnalysis.set({
@@ -174,6 +185,39 @@ export class ProfileComponent implements OnChanges {
       this.selectedConnection.signalStrength = signalStrength;
       this.selectedConnection.minClearance = losResult.minClearance;
     }
+  }
+
+  /**
+   * Finds the point closest to the line of sight and says whether it is
+   * terrain or buildings/trees. Only possible when the profile has ground data.
+   */
+  private describeObstruction(profile: ElevationPoint[]): string {
+    if (profile.length < 3 || !profile.some(p => typeof p.ground === 'number')) return '';
+    const start = profile[0];
+    const end = profile[profile.length - 1];
+    const h1 = start.elevation + this.fromTowerHeight();
+    const h2 = end.elevation + this.toTowerHeight();
+    const span = end.distance - start.distance || 1;
+    let worst = 1;
+    let worstClear = Infinity;
+    for (let i = 1; i < profile.length - 1; i++) {
+      const p = profile[i];
+      const losH = h1 + (h2 - h1) * ((p.distance - start.distance) / span);
+      const clear = losH - p.elevation;
+      if (clear < worstClear) {
+        worstClear = clear;
+        worst = i;
+      }
+    }
+    const p = profile[worst];
+    const where = `${p.distance.toFixed(2)} km from the start`;
+    const obstacle = p.obstacle ?? 0;
+    if (obstacle >= 3) {
+      const state = worstClear < 0 ? 'block the path' : 'are the closest point to the path';
+      return `🏢🌳 OBSTRUCTION: Buildings or trees about ${obstacle.toFixed(0)} m tall ${state} at ${where}.`;
+    }
+    const state = worstClear < 0 ? 'blocks the path' : 'is the closest point to the path';
+    return `⛰️ OBSTRUCTION: Terrain (ground level) ${state} at ${where}.`;
   }
 
   private generateChart(): void {
@@ -227,6 +271,22 @@ export class ProfileComponent implements OnChanges {
 
     this.pathData.set(pathPoints.join(' '));
 
+    // Ground layer: the gap between it and the surface is buildings and trees.
+    const withGround = profile.some(p => typeof p.ground === 'number');
+    this.hasGround.set(withGround);
+    if (withGround) {
+      const groundPoints = profile.map((p, i) => {
+        const g = typeof p.ground === 'number' ? p.ground : p.elevation;
+        return `${i === 0 ? 'M' : 'L'} ${scaleX(p.distance)} ${scaleY(g)}`;
+      });
+      groundPoints.push(`L ${scaleX(maxDistance)} ${height}`);
+      groundPoints.push(`L ${scaleX(minDistance)} ${height}`);
+      groundPoints.push('Z');
+      this.groundPathData.set(groundPoints.join(' '));
+    } else {
+      this.groundPathData.set('');
+    }
+
     // Store points for tooltips
     this.markerStep.set(Math.max(1, Math.ceil(profile.length / 60)));
     this.points.set(
@@ -234,7 +294,8 @@ export class ProfileComponent implements OnChanges {
         x: scaleX(p.distance),
         y: scaleY(p.elevation),
         elevation: p.elevation,
-        distance: p.distance
+        distance: p.distance,
+        obstacle: p.obstacle
       }))
     );
 

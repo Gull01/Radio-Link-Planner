@@ -1,14 +1,16 @@
 """Terrain data sources for the elevation profile.
 
 Each source knows where it has data (covers) and how to return heights for a
-list of (lat, lon) points (sample). The picker in profile.py tries them in
-priority order and falls back to the next one if a source fails.
+list of (lat, lon) points (sample_layers). The picker in profile.py tries them
+in priority order. Points a source has no data for (None) are filled by the
+next source, so one link can mix sources where needed.
 
-Sources today:
-  copernicus     Copernicus GLO-30 surface model (DSM), 30 m, worldwide
+Priority today:
+  gem15          Google GEM-15, 15 m surface (DSM) + bare ground (DTM), 2022-2024 imagery
+  copernicus     Copernicus GLO-30 surface model (DSM), 30 m, worldwide, fills GEM-15 gaps
   open_elevation Open-Elevation API (mostly SRTM), the old default, last resort
 
-Planned next: USGS 3DEP lidar for the USA and national lidar for Europe.
+Planned before GEM-15: national lidar (USGS 3DEP for the USA, European countries).
 """
 
 import atexit
@@ -22,13 +24,29 @@ import requests
 try:
     import rasterio
     from rasterio.errors import RasterioIOError
+    from rasterio.warp import transform as warp_transform
 except ImportError:  # the app still runs with Open-Elevation only
     rasterio = None
     RasterioIOError = Exception
+    warp_transform = None
 
 
 class SourceError(Exception):
-    """Raised when a source cannot return heights for the requested points."""
+    """Raised when a source cannot be used at all (network down, not installed)."""
+
+
+def _missing_file(exc):
+    """True if the error means the tile simply does not exist."""
+    text = str(exc).lower()
+    return ("404" in text or "no such file" in text or "does not exist" in text
+            or "not recognized as" in text)
+
+
+def _clean(value, nodata):
+    v = float(value)
+    if math.isnan(v) or (nodata is not None and not math.isnan(nodata) and v == nodata):
+        return None
+    return v
 
 
 class TerrainSource:
@@ -36,39 +54,37 @@ class TerrainSource:
     name = "Base source"
     resolution_m = 30.0
     surface = "DSM"          # DSM includes buildings and trees, DTM is bare ground
+    has_ground = False       # True if the source also gives bare ground (DTM)
     max_points = 1500
+    attribution = None
 
     def covers(self, lat, lon):
         return True
 
     def sample(self, points):
-        """points: list of (lat, lon). Returns list of heights in metres."""
+        """points: list of (lat, lon). Returns surface heights, None = no data."""
         raise NotImplementedError
 
+    def sample_layers(self, points):
+        """Returns {"surface": [...], "ground": [...] or None}."""
+        return {"surface": self.sample(points), "ground": None}
+
     def describe(self):
-        return {
+        out = {
             "id": self.id,
             "name": self.name,
             "resolution_m": self.resolution_m,
             "surface": self.surface,
+            "has_ground": self.has_ground,
         }
+        if self.attribution:
+            out["attribution"] = self.attribution
+        return out
 
 
-class CopernicusSource(TerrainSource):
-    """Copernicus GLO-30 DSM read straight from the free Cloud Optimized
-    GeoTIFFs on AWS Open Data. Only the small blocks under the link are read,
-    never whole tiles."""
-
-    id = "copernicus"
-    name = "Copernicus GLO-30"
-    resolution_m = 30.0
-    surface = "DSM"
-    max_points = 1500
-
-    DEFAULT_URL = (
-        "https://copernicus-dem-30m.s3.amazonaws.com/"
-        "{name}/{name}.tif"
-    )
+class _CogTileSource(TerrainSource):
+    """Shared code for sources stored as one Cloud Optimized GeoTIFF per
+    1 x 1 degree cell. Only the small blocks under the link are read."""
 
     GDAL_ENV = {
         "GDAL_DISABLE_READDIR_ON_OPEN": "EMPTY_DIR",
@@ -79,11 +95,7 @@ class CopernicusSource(TerrainSource):
         "VSI_CACHE_SIZE": "50000000",
     }
 
-    def __init__(self, url_template=None, max_open=16):
-        # The template can point at a local folder for tests or a mirror.
-        self.url_template = url_template or os.environ.get(
-            "TERRAIN_COPERNICUS_URL", self.DEFAULT_URL
-        )
+    def __init__(self, max_open=16):
         self._open = OrderedDict()
         self._missing = set()
         self._max_open = max_open
@@ -101,6 +113,148 @@ class CopernicusSource(TerrainSource):
                     pass
 
     @staticmethod
+    def _gdal_path(path):
+        if path.startswith("http://") or path.startswith("https://"):
+            return "/vsicurl/" + path
+        return path
+
+    def _dataset(self, path):
+        """Open (and keep open) a tile. Returns None if the tile does not exist.
+        Raises SourceError if the server cannot be reached."""
+        with self._lock:
+            if path in self._open:
+                self._open.move_to_end(path)
+                return self._open[path]
+            if path in self._missing:
+                return None
+        try:
+            with rasterio.Env(**self.GDAL_ENV):
+                ds = rasterio.open(self._gdal_path(path))
+        except RasterioIOError as exc:
+            if _missing_file(exc):
+                with self._lock:
+                    self._missing.add(path)
+                return None
+            raise SourceError(f"{self.id} could not open {path}: {exc}") from exc
+        with self._lock:
+            self._open[path] = ds
+            while len(self._open) > self._max_open:
+                _, old = self._open.popitem(last=False)
+                old.close()
+        return ds
+
+    def _read(self, ds, points):
+        """Values at (lat, lon) points from an open dataset, None = no data."""
+        lats = [p[0] for p in points]
+        lons = [p[1] for p in points]
+        if ds.crs and ds.crs.to_epsg() != 4326:
+            xs, ys = warp_transform("EPSG:4326", ds.crs, lons, lats)
+        else:
+            xs, ys = lons, lats
+        try:
+            with rasterio.Env(**self.GDAL_ENV):
+                values = list(ds.sample(list(zip(xs, ys)), indexes=1))
+        except Exception as exc:  # network drop in the middle of a read
+            raise SourceError(f"{self.id} read failed: {exc}") from exc
+        return [_clean(v[0], ds.nodata) for v in values]
+
+
+class GEM15Source(_CogTileSource):
+    """Google GEM-15: 15 m surface model (DSM, includes buildings and trees)
+    and bare-ground model (DTM), from sub-meter stereo imagery of 2022-2024.
+    CC BY 4.0. Each 1 x 1 degree cell is in its own UTM zone.
+    No data over water, snow, ice and in Russia, China, Mongolia."""
+
+    id = "gem15"
+    name = "Google GEM-15"
+    resolution_m = 15.0
+    surface = "DSM"
+    has_ground = True
+    max_points = 1500
+    attribution = "GEM-15 elevation data produced by Google (CC BY 4.0)"
+
+    DEFAULT_URL = (
+        "https://storage.googleapis.com/climate-and-sustainability/gem-15/"
+        "{group}/{cell}/{layer}/zall/mosaic.tif"
+    )
+
+    def __init__(self, url_template=None, max_open=16):
+        super().__init__(max_open)
+        self.url_template = url_template or os.environ.get(
+            "TERRAIN_GEM15_URL", self.DEFAULT_URL
+        )
+
+    def covers(self, lat, lon):
+        return -61 <= lat < 84
+
+    @staticmethod
+    def _fmt(v, positive_prefix):
+        return f"m{abs(v)}" if v < 0 else f"{positive_prefix}{v}"
+
+    @classmethod
+    def cell_ids(cls, lat, lon):
+        """(group, cell) for a point, e.g. Islamabad -> ('p30_p70', 'w73s33')."""
+        lat_i = math.floor(lat)
+        lon_i = math.floor(lon)
+        cell = f"w{cls._fmt(lon_i, '')}s{cls._fmt(lat_i, '')}"
+        group = (f"{cls._fmt(math.floor(lat_i / 10) * 10, 'p')}_"
+                 f"{cls._fmt(math.floor(lon_i / 10) * 10, 'p')}")
+        return group, cell
+
+    def _tile_path(self, lat, lon, layer):
+        group, cell = self.cell_ids(lat, lon)
+        return self.url_template.format(group=group, cell=cell, layer=layer)
+
+    def sample_layers(self, points):
+        if rasterio is None:
+            raise SourceError("rasterio is not installed")
+        by_cell = {}
+        for i, (lat, lon) in enumerate(points):
+            by_cell.setdefault(self.cell_ids(lat, lon), []).append(i)
+
+        surface = [None] * len(points)
+        ground = [None] * len(points)
+        for idxs in by_cell.values():
+            lat, lon = points[idxs[0]]
+            dsm = self._dataset(self._tile_path(lat, lon, "dsm"))
+            if dsm is None:
+                continue  # no GEM-15 cell here (e.g. Russia, China, open sea)
+            sub = [points[i] for i in idxs]
+            s_vals = self._read(dsm, sub)
+            dtm = self._dataset(self._tile_path(lat, lon, "dtm"))
+            g_vals = self._read(dtm, sub) if dtm is not None else [None] * len(sub)
+            for i, s, g in zip(idxs, s_vals, g_vals):
+                surface[i] = s
+                ground[i] = g
+        return {"surface": surface, "ground": ground}
+
+    def sample(self, points):
+        return self.sample_layers(points)["surface"]
+
+
+class CopernicusSource(_CogTileSource):
+    """Copernicus GLO-30 DSM read straight from the free Cloud Optimized
+    GeoTIFFs on AWS Open Data."""
+
+    id = "copernicus"
+    name = "Copernicus GLO-30"
+    resolution_m = 30.0
+    surface = "DSM"
+    max_points = 1500
+
+    DEFAULT_URL = (
+        "https://copernicus-dem-30m.s3.amazonaws.com/"
+        "{name}/{name}.tif"
+    )
+
+    def __init__(self, url_template=None, max_open=16):
+        super().__init__(max_open)
+        # The template can point at a local folder for tests or a mirror.
+        self.url_template = url_template or os.environ.get(
+            "TERRAIN_COPERNICUS_URL", self.DEFAULT_URL
+        )
+
+    @staticmethod
     def tile_name(lat, lon):
         lat_i = math.floor(lat)
         lon_i = math.floor(lon)
@@ -111,34 +265,6 @@ class CopernicusSource(TerrainSource):
             f"{ew}{abs(lon_i):03d}_00_DEM"
         )
 
-    def _path(self, name):
-        path = self.url_template.format(name=name)
-        if path.startswith("http://") or path.startswith("https://"):
-            return "/vsicurl/" + path
-        return path
-
-    def _dataset(self, name):
-        with self._lock:
-            if name in self._open:
-                self._open.move_to_end(name)
-                return self._open[name]
-            if name in self._missing:
-                return None
-        try:
-            with rasterio.Env(**self.GDAL_ENV):
-                ds = rasterio.open(self._path(name))
-        except RasterioIOError:
-            # No tile means open sea in Copernicus GLO-30.
-            with self._lock:
-                self._missing.add(name)
-            return None
-        with self._lock:
-            self._open[name] = ds
-            while len(self._open) > self._max_open:
-                _, old = self._open.popitem(last=False)
-                old.close()
-        return ds
-
     def sample(self, points):
         if rasterio is None:
             raise SourceError("rasterio is not installed")
@@ -147,29 +273,20 @@ class CopernicusSource(TerrainSource):
         for i, (lat, lon) in enumerate(points):
             by_tile.setdefault(self.tile_name(lat, lon), []).append(i)
 
-        heights = [0.0] * len(points)
+        heights = [None] * len(points)
         found_any = False
         for name, idxs in by_tile.items():
-            ds = self._dataset(name)
+            ds = self._dataset(self.url_template.format(name=name))
             if ds is None:
-                continue  # sea, height stays 0
+                # No tile means open sea in Copernicus GLO-30.
+                for i in idxs:
+                    heights[i] = 0.0
+                continue
             found_any = True
-            coords = [(points[i][1], points[i][0]) for i in idxs]  # (x=lon, y=lat)
-            nodata = ds.nodata
-            try:
-                with rasterio.Env(**self.GDAL_ENV):
-                    values = list(ds.sample(coords, indexes=1))
-            except Exception as exc:  # network drop in the middle of a read
-                raise SourceError(f"Copernicus read failed: {exc}") from exc
-            for i, v in zip(idxs, values):
-                h = float(v[0])
-                if nodata is not None and h == nodata:
-                    h = 0.0
-                heights[i] = h
-
+            for i, v in zip(idxs, self._read(ds, [points[i] for i in idxs])):
+                heights[i] = v
         if not found_any:
-            # Either the whole link is over sea or the server could not be
-            # reached. Let the picker try the next source to be safe.
+            # Whole link over sea, or a wrong address. Let the picker decide.
             raise SourceError("No Copernicus tiles found for this link")
         return heights
 
@@ -204,6 +321,5 @@ class OpenElevationSource(TerrainSource):
 
 
 def default_sources():
-    """Sources in priority order. Higher resolution sources go first once
-    they are added (3DEP for the USA, national lidar for Europe)."""
-    return [CopernicusSource(), OpenElevationSource()]
+    """Sources in priority order, best first."""
+    return [GEM15Source(), CopernicusSource(), OpenElevationSource()]

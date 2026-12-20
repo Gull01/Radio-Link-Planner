@@ -33,18 +33,21 @@ flowchart LR
 
 ### Terrain data
 
-The backend picks the best elevation data it has for each link and reports which one it used. The profile panel shows it as "Terrain: ...".
+The backend picks the best elevation data it has for every point of a link and reports which one it used. The profile panel shows it as "Terrain: ...".
 
 | Priority | Source | Resolution | Coverage |
 |---|---|---|---|
-| 1 | Copernicus GLO-30 surface model (DSM), read from the free Cloud Optimized GeoTIFFs on AWS Open Data | 30 m | Worldwide |
-| 2 | Open-Elevation API (mostly SRTM) | 30 to 90 m | Worldwide, last resort |
+| 1 | Google GEM-15: surface model (DSM) and bare ground (DTM), from 2022 to 2024 stereo imagery | 15 m | Most of the world (not Russia, China, Mongolia; no data over water, snow and ice) |
+| 2 | Copernicus GLO-30 surface model (DSM), read from the free Cloud Optimized GeoTIFFs on AWS Open Data | 30 m | Worldwide, fills GEM-15 gaps |
+| 3 | Open-Elevation API (mostly SRTM) | 30 to 90 m | Worldwide, last resort |
 
-A surface model is used on purpose: it includes buildings and trees, which are what block radio links. Profiles are sampled at the data's own spacing (every 30 m on Copernicus, up to 1,500 points) instead of a fixed 20 points. Only the small blocks of each tile under the link are read, and results are cached.
+A surface model is used for line of sight on purpose: it includes buildings and trees, which are what block radio links. Where GEM-15 is available the app also gets the bare ground, so the profile chart shows ground in brown and buildings and trees on top in green, and says whether a link is blocked by terrain or by buildings/trees. Tower bases are placed on the bare ground.
 
-If the backend is not reachable, the app falls back to the old Open-Elevation lookup in the browser, so it keeps working.
+Profiles are sampled at the data's own spacing (every 15 m on GEM-15, up to 1,500 points). Only the small blocks of each tile under the link are read, and results are cached. If a point has no data in one source, the next source fills it. If the backend is not reachable, the app falls back to the old Open-Elevation lookup in the browser.
 
-Planned next: USGS 3DEP lidar for the USA and national lidar for European countries, chosen automatically by location.
+GEM-15 elevation data is produced by Google and licensed CC BY 4.0. Copernicus DEM data is provided under the Copernicus DEM licence.
+
+Planned next: national lidar at 1 m (USGS 3DEP for the USA and European countries) ahead of GEM-15, chosen automatically by location.
 
 Endpoints:
 

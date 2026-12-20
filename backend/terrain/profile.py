@@ -1,11 +1,24 @@
-"""Builds a terrain profile between two towers using the best source available."""
+"""Builds a terrain profile between two towers using the best source available.
+
+For each point the best source with data wins. Gaps (for example water or a
+country GEM-15 does not cover) are filled by the next source, so a link always
+gets a full profile.
+
+When the winning source also has bare ground (GEM-15 DTM), every point gets:
+  elevation  surface height used for line of sight (ground + buildings/trees)
+  ground     bare ground height
+  obstacle   buildings or trees above the ground (elevation - ground)
+"""
 
 import math
+from collections import Counter
 from functools import lru_cache
 
 from .sources import SourceError, default_sources
 
 EARTH_RADIUS_KM = 6371.0088
+# Below this, surface minus ground is treated as noise, not an obstacle.
+OBSTACLE_MIN_M = 1.0
 
 _SOURCES = None
 
@@ -56,13 +69,42 @@ def great_circle_points(lat1, lon1, lat2, lon2, n_intervals):
 
 
 def _pick_order(lat1, lon1, lat2, lon2, preferred=None):
-    """Sources that cover both towers and the midpoint, best first."""
+    """Sources that cover at least one tower or the midpoint, best first."""
     mid = great_circle_points(lat1, lon1, lat2, lon2, 2)[1]
     usable = [s for s in get_sources()
-              if s.covers(lat1, lon1) and s.covers(lat2, lon2) and s.covers(*mid)]
+              if s.covers(lat1, lon1) or s.covers(lat2, lon2) or s.covers(*mid)]
     if preferred:
         usable.sort(key=lambda s: 0 if s.id == preferred else 1)
     return usable
+
+
+def _fill(pts, order):
+    """Fill surface/ground for every point, best source first."""
+    n = len(pts)
+    surface = [None] * n
+    ground = [None] * n
+    used_by = [None] * n
+    errors = []
+    for source in order:
+        todo = [i for i in range(n) if surface[i] is None]
+        if not todo:
+            break
+        todo = [i for i in todo if source.covers(*pts[i])]
+        if not todo:
+            continue
+        try:
+            layers = source.sample_layers([pts[i] for i in todo])
+        except SourceError as exc:
+            errors.append(f"{source.id}: {exc}")
+            continue
+        g_list = layers.get("ground") or [None] * len(todo)
+        for i, s, g in zip(todo, layers["surface"], g_list):
+            if s is None:
+                continue
+            surface[i] = s
+            used_by[i] = source
+            ground[i] = g
+    return surface, ground, used_by, errors
 
 
 def build_profile(lat1, lon1, lat2, lon2, preferred=None):
@@ -74,46 +116,76 @@ def build_profile(lat1, lon1, lat2, lon2, preferred=None):
 @lru_cache(maxsize=512)
 def _cached_profile(lat1, lon1, lat2, lon2, preferred):
     total_km = haversine_km(lat1, lon1, lat2, lon2)
-    errors = []
-    for i, source in enumerate(_pick_order(lat1, lon1, lat2, lon2, preferred)):
-        # Sample at the data's own spacing, capped so long links stay fast.
-        total_m = total_km * 1000.0
-        n = max(2, math.ceil(total_m / source.resolution_m))
-        n = min(n, source.max_points)
-        pts = great_circle_points(lat1, lon1, lat2, lon2, n)
-        try:
-            heights = source.sample(pts)
-        except SourceError as exc:
-            errors.append(f"{source.id}: {exc}")
-            continue
-        return {
-            "points": [
-                {
-                    "distance": total_km * k / n,
-                    "elevation": round(h, 2),
-                    "lat": la,
-                    "lon": lo,
-                }
-                for k, ((la, lo), h) in enumerate(zip(pts, heights))
-            ],
-            "source": source.describe(),
-            "spacing_m": round(total_m / n, 2),
-            "count": len(pts),
-            "distance_km": total_km,
-            "fallback_used": i > 0,
-            "errors": errors,
-        }
-    raise SourceError("All terrain sources failed: " + "; ".join(errors))
+    order = _pick_order(lat1, lon1, lat2, lon2, preferred)
+    if not order:
+        raise SourceError("No terrain source covers this link")
+
+    # Sample at the best source's own spacing, capped so long links stay fast.
+    best = order[0]
+    total_m = total_km * 1000.0
+    n = max(2, math.ceil(total_m / best.resolution_m))
+    n = min(n, best.max_points)
+    pts = great_circle_points(lat1, lon1, lat2, lon2, n)
+
+    surface, ground, used_by, errors = _fill(pts, order)
+    missing = sum(1 for s in surface if s is None)
+    if missing == len(pts):
+        raise SourceError("All terrain sources failed: " + "; ".join(errors))
+    if missing:
+        errors.append(f"{missing} points had no data in any source and were set to 0")
+
+    counts = Counter(s.id for s in used_by if s is not None)
+    main_id = counts.most_common(1)[0][0]
+    main = next(s for s in order if s.id == main_id)
+
+    points = []
+    for k, (la, lo) in enumerate(pts):
+        s = surface[k] if surface[k] is not None else 0.0
+        p = {"distance": total_km * k / n, "elevation": round(s, 2), "lat": la, "lon": lo}
+        g = ground[k]
+        if g is not None:
+            p["ground"] = round(g, 2)
+            p["obstacle"] = round(max(0.0, s - g), 2) if s - g >= OBSTACLE_MIN_M else 0.0
+        points.append(p)
+
+    # Towers stand on the ground, not on the trees or roofs around them.
+    # Add any roof height to the tower height in the app instead.
+    for p in (points[0], points[-1]):
+        if "ground" in p:
+            p["elevation"] = p["ground"]
+            p["obstacle"] = 0.0
+
+    with_obstacles = [p for p in points if p.get("obstacle", 0) > 0]
+    tallest = max(with_obstacles, key=lambda p: p["obstacle"], default=None)
+
+    return {
+        "points": points,
+        "source": main.describe(),
+        "sources_used": dict(counts),
+        "spacing_m": round(total_m / n, 2),
+        "count": len(pts),
+        "distance_km": total_km,
+        "fallback_used": main.id != order[0].id or len(counts) > 1,
+        "has_ground": any("ground" in p for p in points),
+        "obstacles": {
+            "share_of_path": round(len(with_obstacles) / len(points), 3),
+            "tallest_m": tallest["obstacle"] if tallest else 0.0,
+            "tallest_at_km": round(tallest["distance"], 3) if tallest else None,
+        },
+        "errors": errors,
+    }
 
 
 def point_elevation(lat, lon):
-    errors = []
-    for source in get_sources():
-        if not source.covers(lat, lon):
-            continue
-        try:
-            return {"elevation": round(source.sample([(lat, lon)])[0], 2),
-                    "source": source.describe()}
-        except SourceError as exc:
-            errors.append(f"{source.id}: {exc}")
-    raise SourceError("All terrain sources failed: " + "; ".join(errors))
+    """Ground height at a point (for placing a tower), plus the surface height."""
+    surface, ground, used_by, errors = _fill([(lat, lon)], get_sources())
+    if surface[0] is None:
+        raise SourceError("All terrain sources failed: " + "; ".join(errors))
+    out = {
+        "elevation": round(ground[0] if ground[0] is not None else surface[0], 2),
+        "surface": round(surface[0], 2),
+        "source": used_by[0].describe(),
+    }
+    if ground[0] is not None:
+        out["ground"] = round(ground[0], 2)
+    return out
